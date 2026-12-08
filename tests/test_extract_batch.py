@@ -49,6 +49,17 @@ class FormatExtractSummaryTests(unittest.TestCase):
             extract_batch.format_extract_summary([], ["notes.txt", "photos"]),
         )
 
+    def test_formats_warnings(self):
+        warnings = [
+            extract_batch.ExtractFailure("a.zip", "Unexpected end of archive")
+        ]
+
+        self.assertEqual(
+            "Extracted with warnings (check the files):\n"
+            "a.zip: Unexpected end of archive",
+            extract_batch.format_extract_summary([], [], warnings),
+        )
+
     def test_lists_failures_before_skipped_files(self):
         failures = [extract_batch.ExtractFailure("bad.zip", "Corrupt archive")]
 
@@ -56,6 +67,18 @@ class FormatExtractSummaryTests(unittest.TestCase):
             "Failed to extract 1 archive(s):\nbad.zip: Corrupt archive\n\n"
             "Skipped (not an archive):\nnotes.txt",
             extract_batch.format_extract_summary(failures, ["notes.txt"]),
+        )
+
+    def test_lists_failures_warnings_and_skipped_files_in_order(self):
+        failures = [extract_batch.ExtractFailure("bad.zip", "Corrupt archive")]
+        warnings = [extract_batch.ExtractFailure("partial.zip", "Unexpected end")]
+
+        self.assertEqual(
+            "Failed to extract 1 archive(s):\nbad.zip: Corrupt archive\n\n"
+            "Extracted with warnings (check the files):\n"
+            "partial.zip: Unexpected end\n\n"
+            "Skipped (not an archive):\nnotes.txt",
+            extract_batch.format_extract_summary(failures, ["notes.txt"], warnings),
         )
 
 

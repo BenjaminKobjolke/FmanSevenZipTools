@@ -7,7 +7,12 @@ from .configuration import _CHECK_EXTENSION, _COMPARE_HASH, _COMPRESS_ARGS, \
                             _HASH, _SUPPORTED_EXTENSIONS
 
 from os.path import basename
-from .extract_batch import ExtractFailure, ExtractJob, destination_name
+from .extract_batch import (
+    ExtractFailure,
+    ExtractJob,
+    destination_name,
+    format_extract_summary,
+)
 
 from .archive_tasks import (
     ExtractArchives,
@@ -37,6 +42,7 @@ def _extract_archives(url, source_pane, destination_pane):
 
     skipped = []
     failures = []
+    warnings = []
     planned = []
     claimed_names = set()
 
@@ -131,7 +137,10 @@ def _extract_archives(url, source_pane, destination_pane):
             )
         )
 
-    submit_task(ExtractArchives(jobs, skipped, failures))
+    submit_task(ExtractArchives(jobs, skipped, failures, warnings))
+    summary = format_extract_summary(failures, skipped, warnings)
+    if summary:
+        show_alert(summary)
 
 
 class ExtractToOpposite(DirectoryPaneCommand):

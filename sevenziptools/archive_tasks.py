@@ -1,5 +1,6 @@
 """Run 7-Zip tasks and read archive hashes."""
 
+import os
 from os import name as osname
 from os.path import basename
 
@@ -12,7 +13,7 @@ from fman.url import as_human_readable
 import core.fs.zip
 
 from .configuration import _USER_7ZIP
-from .extract_batch import ExtractFailure, ExtractJob, format_extract_summary
+from .extract_batch import ExtractFailure, ExtractJob
 from .seven_zip_errors import describe_7zip_failure
 
 # fman++ renamed this attribute; upstream fman keeps the original name.
@@ -63,6 +64,7 @@ class ExtractArchives(_7zipTaskWithProgress):
         jobs: list[ExtractJob],
         skipped: list[str],
         failures: list[ExtractFailure],
+        warnings: list[ExtractFailure],
     ) -> None:
         title = (
             "Extracting " + basename(jobs[0].archive_path)
@@ -73,6 +75,7 @@ class ExtractArchives(_7zipTaskWithProgress):
         self._jobs = jobs
         self._skipped = skipped
         self._failures = failures
+        self._warnings = warnings
 
     def __call__(self) -> None:
         for index, job in enumerate(self._jobs):
@@ -83,17 +86,25 @@ class ExtractArchives(_7zipTaskWithProgress):
                 self._run_7zip(args, progress_offset=100 * index)
             except core.fs.zip._7zipError as error:
                 reason = describe_7zip_failure(error.output or "", error.returncode)
-                reason += (
-                    "\nFiles extracted before the error are in "
-                    + job.dest_path
-                    + "."
-                )
-                self._failures.append(ExtractFailure(archive_name, reason))
+                try:
+                    destination_has_files = bool(os.listdir(job.dest_path))
+                except OSError:
+                    destination_has_files = False
+                if destination_has_files:
+                    self._warnings.append(
+                        ExtractFailure(
+                            archive_name,
+                            reason + "\nCheck the files in " + job.dest_path + ".",
+                        )
+                    )
+                else:
+                    reason += (
+                        "\nFiles extracted before the error are in "
+                        + job.dest_path
+                        + "."
+                    )
+                    self._failures.append(ExtractFailure(archive_name, reason))
             self.set_progress(100 * (index + 1))
-
-        summary = format_extract_summary(self._failures, self._skipped)
-        if summary:
-            show_alert(summary)
 
 
 def _get_hash(url, hash_type="crc32", consider_names=False):
