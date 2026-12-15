@@ -6,15 +6,18 @@ from os.path import basename
 
 import re
 import subprocess
+import time
 
 from fman import PLATFORM, Task, show_alert
 from fman.url import as_human_readable
 
 import core.fs.zip
 
+from .archive_options import EXTRACT_SWITCHES, password_args
 from .configuration import _USER_7ZIP
 from .extract_batch import ExtractFailure, ExtractJob
-from .seven_zip_errors import describe_7zip_failure
+from .progress_line import format_elapsed, parse_progress_line
+from .seven_zip_errors import describe_7zip_failure, is_password_failure
 
 # fman++ renamed this attribute; upstream fman keeps the original name.
 _BINARY_ATTR = (
@@ -37,9 +40,12 @@ class _7zipTaskWithProgress(Task):
                 message += "\n" + failure_hint
             show_alert(message)
 
-    def _run_7zip(self, args, progress_offset: int = 0, **kwargs):
+    def _run_7zip(
+        self, args, progress_offset: int = 0, label: str = "", **kwargs
+    ):
         if _USER_7ZIP:
             setattr(core.fs.zip, _BINARY_ATTR, _USER_7ZIP)
+        started = time.monotonic()
         try:
             with core.fs.zip._7zip(args, pty=True, **kwargs) as process:
                 for line in process.stdout_lines:
@@ -48,11 +54,17 @@ class _7zipTaskWithProgress(Task):
                     except Task.Canceled:
                         process.kill()
                         raise
-                    match = re.match(r"\r? *(\d{1,3})% ", line)
-                    if match:
-                        progress = progress_offset + int(match.group(1))
+                    update = parse_progress_line(line)
+                    if update is None:
+                        continue
+                    if update.percent is not None:
+                        progress = progress_offset + update.percent
                         if progress > self.get_progress():
                             self.set_progress(progress)
+                    elapsed = format_elapsed(time.monotonic() - started)
+                    self.set_text(
+                        " - ".join(filter(None, [label, update.text, elapsed]))
+                    )
         finally:
             if _USER_7ZIP:
                 setattr(core.fs.zip, _BINARY_ATTR, _FMAN_7ZIP)
@@ -65,6 +77,7 @@ class ExtractArchives(_7zipTaskWithProgress):
         skipped: list[str],
         failures: list[ExtractFailure],
         warnings: list[ExtractFailure],
+        needs_password: list[ExtractJob],
     ) -> None:
         title = (
             "Extracting " + basename(jobs[0].archive_path)
@@ -76,15 +89,23 @@ class ExtractArchives(_7zipTaskWithProgress):
         self._skipped = skipped
         self._failures = failures
         self._warnings = warnings
+        self._needs_password = needs_password
 
     def __call__(self) -> None:
         for index, job in enumerate(self._jobs):
             archive_name = basename(job.archive_path)
             self.set_text(archive_name)
             args = ["x", job.archive_path, "-o" + job.dest_path]
+            args += EXTRACT_SWITCHES + password_args(job.password)
             try:
-                self._run_7zip(args, progress_offset=100 * index)
+                self._run_7zip(
+                    args, progress_offset=100 * index, label=archive_name
+                )
             except core.fs.zip._7zipError as error:
+                if is_password_failure(error.output or ""):
+                    self._needs_password.append(job)
+                    self.set_progress(100 * (index + 1))
+                    continue
                 reason = describe_7zip_failure(error.output or "", error.returncode)
                 try:
                     destination_has_files = bool(os.listdir(job.dest_path))

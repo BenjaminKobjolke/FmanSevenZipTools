@@ -14,6 +14,7 @@ SKIPPED_FILES_HEADER = "Skipped (not an archive):"
 class ExtractJob:
     archive_path: str
     dest_path: str
+    password: str = ""
 
 
 @dataclass(frozen=True)

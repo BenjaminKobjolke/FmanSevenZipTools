@@ -4,6 +4,14 @@ import re
 
 
 _NAME_VALUE_LINE = re.compile(r"^.+ = .+$")
+# Covers "Wrong password", "Cannot open encrypted archive. Wrong password?",
+# "Data Error in encrypted file. Wrong password?" and the missing-password prompt.
+_PASSWORD_FAILURE = re.compile(r"wrong password|enter password", re.IGNORECASE)
+
+
+def is_password_failure(output: str) -> bool:
+    """Return whether 7-Zip failed because the password was wrong or missing."""
+    return bool(_PASSWORD_FAILURE.search(output))
 
 
 def describe_7zip_failure(output: str, returncode: int) -> str:

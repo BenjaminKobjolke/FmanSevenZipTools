@@ -1,12 +1,8 @@
-import importlib.util
 import unittest
-from pathlib import Path
 
+from module_loader import load_module
 
-MODULE_PATH = Path(__file__).resolve().parents[1] / "sevenziptools" / "extract_batch.py"
-SPEC = importlib.util.spec_from_file_location("extract_batch", MODULE_PATH)
-extract_batch = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(extract_batch)
+extract_batch = load_module("extract_batch")
 
 
 class DestinationNameTests(unittest.TestCase):

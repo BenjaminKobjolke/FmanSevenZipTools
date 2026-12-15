@@ -6,7 +6,12 @@ from fman.url import as_human_readable, join, splitscheme
 from .configuration import _CHECK_EXTENSION, _COMPARE_HASH, _COMPRESS_ARGS, \
                             _HASH, _SUPPORTED_EXTENSIONS
 
+from dataclasses import replace
 from os.path import basename
+
+from .archive_options import DRIVE_ROOT_WARNING, PASSWORD_REQUIRED_REASON
+from .archive_options_dialog import ask_compress_options, ask_extract_password
+from .compress_naming import archive_file_name, is_drive_root
 from .extract_batch import (
     ExtractFailure,
     ExtractJob,
@@ -22,6 +27,27 @@ from .archive_tasks import (
 )
 
 _DESTINATION_DIRECTORY_PROMPT = "Destination directory:"
+
+
+def _retry_password_jobs(needs_password, failures, warnings):
+    retry = False
+    while needs_password:
+        job = needs_password.pop(0)
+        archive_name = basename(job.archive_path)
+        password = ask_extract_password(archive_name, retry)
+        if password is None:
+            failures.append(ExtractFailure(archive_name, PASSWORD_REQUIRED_REASON))
+            retry = False
+            continue
+        still_locked = []
+        submit_task(
+            ExtractArchives(
+                [replace(job, password=password)], [], failures, warnings,
+                still_locked,
+            )
+        )
+        retry = bool(still_locked)
+        needs_password[:0] = still_locked
 
 def _extract_archives(url, source_pane, destination_pane):
     if url:
@@ -137,7 +163,9 @@ def _extract_archives(url, source_pane, destination_pane):
             )
         )
 
-    submit_task(ExtractArchives(jobs, skipped, failures, warnings))
+    needs_password = []
+    submit_task(ExtractArchives(jobs, skipped, failures, warnings, needs_password))
+    _retry_password_jobs(needs_password, failures, warnings)
     summary = format_extract_summary(failures, skipped, warnings)
     if summary:
         show_alert(summary)
@@ -153,27 +181,47 @@ class ExtractHere(DirectoryPaneCommand):
     def __call__(self, url=None):
         _extract_archives(url, self.pane, self.pane)
 class CreateArchive(_7zipTaskWithProgress):
-    def __init__(self, zip_path, src_path):
-        super().__init__('Compressing ' + basename(src_path), size=100)
+    def __init__(self, zip_path, src_path, option_args, sources):
+        super().__init__('Compressing ' + basename(zip_path), size=100)
         self._zip_path = zip_path
         self._cwd = src_path
+        self._option_args = option_args
+        # Absolute paths: 7-Zip stores each relative to its parent folder.
+        self._sources = sources
     def __call__(self):
-        args = _COMPRESS_ARGS + [self._zip_path, '.']
-        self.run_7zip_with_progress(args, cwd=self._cwd)
+        # Dialog options come after the user's compress args so its -mx wins.
+        args = _COMPRESS_ARGS + self._option_args + [self._zip_path]
+        self.run_7zip_with_progress(args + self._sources, cwd=self._cwd)
 
 class CompressToOpposite(DirectoryPaneCommand):
     def __call__(self, url=None):
 
         sourceDirUrl = self.pane.get_path()
-        archiveName = basename(sourceDirUrl) + '.7z'
+        sourceDir = as_human_readable(sourceDirUrl)
+        selected = [url] if url else self.pane.get_selected_files()
+        sources = [as_human_readable(item) for item in selected] or ['.']
+        if len(selected) == 1:
+            archiveName = archive_file_name(sources[0], not is_dir(selected[0]))
+        else:
+            archiveName = archive_file_name(sourceDir)
 
         oppositePane = _get_opposite_pane(self.pane)
         oppositePaneUrl = oppositePane.get_path()
 
         archiveUrl = join(oppositePaneUrl, archiveName)
-
-        sourceDir = as_human_readable(sourceDirUrl)
         archive = as_human_readable(archiveUrl)
+
+        if not selected and is_drive_root(sourceDir):
+            choice = show_alert(DRIVE_ROOT_WARNING.format(path=sourceDir),
+                                buttons = YES | CANCEL,
+                                default_button = CANCEL)
+            if choice != YES:
+                return
+
+        # Ask first: cancelling must not leave the old archive in the trash.
+        options = ask_compress_options(archiveName)
+        if options is None:
+            return
 
         if exists(archiveUrl):
 
@@ -195,7 +243,9 @@ class CompressToOpposite(DirectoryPaneCommand):
             elif choice == CANCEL:
                 return
 
-        submit_task(CreateArchive(archive, sourceDir))
+        submit_task(
+            CreateArchive(archive, sourceDir, options.to_7zip_args(), sources)
+        )
         oppositePane.reload()
 
         return
